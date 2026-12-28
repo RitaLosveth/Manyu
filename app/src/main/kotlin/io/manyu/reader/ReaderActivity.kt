@@ -471,6 +471,11 @@ private fun ManyuApp(
                     Screen.Browse.About -> AppBar("关于$appName", onBack = model::goBack)
                     is Screen.Browse.DownloadFolder -> AppBar(
                         screen.comic.title, "离线下载 · JM${screen.comic.id}", onBack = model::goBack,
+                        action = {
+                            TextButton(onClick = { model.showDetail(screen.comic.id, refresh = true) }) {
+                                Text("详情")
+                            }
+                        },
                     )
                     is Screen.Detail -> AppBar("漫画详情", onBack = model::goBack, action = {
                         val detail by model.detail.collectAsStateWithLifecycle()
@@ -710,6 +715,7 @@ private fun ManyuApp(
                             filter = filter,
                             onFilter = model::setOfflineFilter,
                             onFolder = model::showDownloadFolder,
+                            onDetail = { model.showDetail(it.id, refresh = true) },
                             onResume = model::resumeDownload,
                             onContinueDownload = model::continueDownload,
                             onContinueAll = model::continueAllDownloads,
@@ -741,6 +747,7 @@ private fun ManyuApp(
                     }
                     is Screen.Browse.DownloadFolder -> {
                         val downloads by model.downloads.collectAsStateWithLifecycle()
+                        val loadingCatalog by model.loadingDownloadCatalog.collectAsStateWithLifecycle()
                         val folder = remember(downloads.saved, screen.comic.id) {
                             val entries = downloads.saved.filter { it.key.comicId == screen.comic.id }
                             entries.firstOrNull()?.let { OfflineComic(it.comic, entries) }
@@ -750,6 +757,9 @@ private fun ManyuApp(
                             folder = folder,
                             state = downloads,
                             reading = reading,
+                            loadingCatalog = loadingCatalog == screen.comic.id,
+                            onDetail = { model.showDetail(screen.comic.id, refresh = true) },
+                            onDownloadMore = { model.fetchComicForDownload(screen.comic.id) { downloadComic = it } },
                             onOpen = model::openDownload,
                             onResume = model::resumeDownload,
                             onRemove = model::removeDownload,
@@ -963,6 +973,13 @@ private fun ManyuApp(
                                 isLocalFavorite = readerComicId in local.ids || readerComicId in local.privateIds,
                                 onToggleLocalFavorite = { favoriteActions(screen.comic.summary.copy(tags = screen.comic.tags)) },
                                 onComments = { readerComments = true },
+                                onDetail = {
+                                    showReaderSettings = false
+                                    showChapters = false
+                                    readerComments = false
+                                    quickComic = null
+                                    model.showDetail(screen.comic.summary.id, refresh = true)
+                                },
                                 onOpenChapterPicker = { showChapters = true },
                                 onOpenReaderSettings = { showReaderSettings = true },
                                 onChapterAt = { chapter, position -> model.showReader(screen.comic, chapter, position) },
@@ -1017,10 +1034,14 @@ private fun ManyuApp(
     if (!appLocked) RecoveryPrompt(model, destination, local)
     downloadComic?.let { comic ->
         val downloads by model.downloads.collectAsStateWithLifecycle()
-        val reading by model.comicReading.collectAsStateWithLifecycle()
+        val activeReading by model.comicReading.collectAsStateWithLifecycle()
+        val storedReading = bookReadings(model, setOf(comic.summary.id))[comic.summary.id]
+        val reading = activeReading.takeIf { it.comicId == comic.summary.id }
+            ?: storedReading
+            ?: ComicReading(comic.summary.id)
         DownloadChapterDialog(
             comic = comic,
-            reading = reading.takeIf { it.comicId == comic.summary.id } ?: ComicReading(comic.summary.id),
+            reading = reading,
             state = downloads,
             onDismiss = { downloadComic = null },
             onDownload = { chapters, quality ->
@@ -1055,6 +1076,13 @@ private fun ManyuApp(
             chapters = reading.comic.chapters.filter { downloaded == null || it.id in downloaded },
             progress = status.chapters,
             current = reading.chapter,
+            offlineOnly = reading.offlineOnly,
+            onDetail = if (reading.offlineOnly) {
+                {
+                    showChapters = false
+                    model.showDetail(reading.comic.summary.id, refresh = true)
+                }
+            } else null,
             onSelect = { chapter ->
                 showChapters = false
                 if (chapter.id != reading.chapter.id) model.showReader(reading.comic, chapter)

@@ -45,6 +45,19 @@ class ScreenStateTest {
         assertEquals(keys.size, keys.toSet().size)
     }
 
+    @Test
+    fun openingDetailFromDownloadsPreservesDownloadBackStack() {
+        val tab = MainTab.Profile
+        val folder = Screen.Browse.DownloadFolder(comic.summary)
+        val fromList = Screen.Detail(comic.summary.id, Screen.Browse.Downloads, refresh = true)
+        val fromFolder = Screen.Detail(comic.summary.id, folder, refresh = true)
+
+        assertEquals(Screen.Browse.Downloads.stateKeys(tab), fromList.stateKeys(tab).dropLast(1))
+        assertEquals(folder.stateKeys(tab), fromFolder.stateKeys(tab).dropLast(1))
+        assertEquals(Screen.Browse.Downloads.stateKeys(tab), fromFolder.stateKeys(tab).dropLast(2))
+        assertNotEquals(fromList.stateKeys(tab), fromFolder.stateKeys(tab))
+    }
+
     private val chapter = Chapter("456", "测试章节")
     private val comic = ComicDetail(
         ComicSummary("123", "测试漫画", "测试作者", cover = null),

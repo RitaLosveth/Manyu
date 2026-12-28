@@ -126,6 +126,7 @@ internal fun ReaderScreen(
     isLocalFavorite: Boolean,
     onToggleLocalFavorite: () -> Unit,
     onComments: () -> Unit,
+    onDetail: () -> Unit,
     onOpenChapterPicker: () -> Unit,
     onOpenReaderSettings: () -> Unit,
     onChapterAt: (Chapter, ReadingPosition) -> Unit,
@@ -157,7 +158,7 @@ internal fun ReaderScreen(
         lastConnection = connection
     }
     ReaderSessionEffects(session, options.lockRotation, onCloseReader)
-    val actions = ReaderActions(onOpenChapterPicker, onOpenReaderSettings, onToggleLocalFavorite, onComments,
+    val actions = ReaderActions(onOpenChapterPicker, onOpenReaderSettings, onToggleLocalFavorite, onComments, onDetail,
         onToggleImmersive, onChapter, onChapterAt, onLoadAdjacent)
     Box(modifier.fillMaxSize()) {
         when (state) {
@@ -783,24 +784,25 @@ private fun ReaderChapterNavigation(
                 (downloadState == null || downloadState.saved.any { it.key == previousKey })
             val nextReady = nextKey != null &&
                 (downloadState == null || downloadState.saved.any { it.key == nextKey })
-            val task = downloadState?.tasks?.firstOrNull { it.key == nextKey }
-            val nextAction = when {
-                nextReady || next == null -> "下一章"
-                task?.failureType == DownloadFailureType.Location -> "重新授权下载位置"
-                task?.error != null -> "重试下载下一章"
-                task?.paused == true -> "继续下载下一章"
-                task?.waitingForSpace == true -> "检查空间并继续"
-                task != null -> downloadState.waitReason(task)?.label
-                    ?: if (downloadState.active == task.key) "正在下载下一章" else "已加入下载队列"
-                else -> "下载下一章"
-            }
+            val previousTask = downloadState?.tasks?.firstOrNull { it.key == previousKey }
+            val nextTask = downloadState?.tasks?.firstOrNull { it.key == nextKey }
+            val previousAction = offlineChapterAction("上一章", previous, previousReady, previousTask, downloadState)
+            val nextAction = offlineChapterAction("下一章", next, nextReady, nextTask, downloadState)
+            val canDownloadPrevious = previous != null && downloadState != null &&
+                !downloadState.loading && !downloadState.cancelling && previousTask?.runnable != true
             val canDownloadNext = next != null && downloadState != null &&
-                !downloadState.loading && !downloadState.cancelling && task?.runnable != true
+                !downloadState.loading && !downloadState.cancelling && nextTask?.runnable != true
             TextButton(onClick = {
-                saveCurrent()
-                previous?.let(onChapter)
-            }, enabled = previousReady) {
-                Text("上一章", color = if (previousReady) ReaderInk else Color(0xFF8C9A91))
+                previous?.let { chapter ->
+                    if (previousReady) {
+                        saveCurrent()
+                        onChapter(chapter)
+                    } else {
+                        onDownloadNext(chapter, previousTask)
+                    }
+                }
+            }, enabled = previousReady || canDownloadPrevious) {
+                Text(previousAction, color = if (previousReady || canDownloadPrevious) ReaderInk else Color(0xFF8C9A91))
             }
             TextButton(onClick = {
                 next?.let { chapter ->
@@ -808,7 +810,7 @@ private fun ReaderChapterNavigation(
                         saveCurrent()
                         onChapter(chapter)
                     } else {
-                        onDownloadNext(chapter, task)
+                        onDownloadNext(chapter, nextTask)
                     }
                 }
             }, enabled = nextReady || canDownloadNext) {
@@ -816,6 +818,23 @@ private fun ReaderChapterNavigation(
             }
         }
     }
+}
+
+private fun offlineChapterAction(
+    label: String,
+    chapter: Chapter?,
+    ready: Boolean,
+    task: DownloadTask?,
+    downloadState: DownloadsState?,
+): String = when {
+    ready || chapter == null -> label
+    task?.failureType == DownloadFailureType.Location -> "重新授权下载位置"
+    task?.error != null -> "重试下载$label"
+    task?.paused == true -> "继续下载$label"
+    task?.waitingForSpace == true -> "检查空间并继续"
+    task != null -> downloadState?.waitReason(task)?.label
+        ?: if (downloadState?.active == task.key) "正在下载$label" else "已加入下载队列"
+    else -> "下载$label"
 }
 
 @Composable
@@ -848,6 +867,8 @@ internal fun ChapterPicker(
     chapters: List<Chapter>,
     progress: Map<String, ChapterReading>,
     current: Chapter,
+    offlineOnly: Boolean = false,
+    onDetail: (() -> Unit)? = null,
     onSelect: (Chapter) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -856,17 +877,29 @@ internal fun ChapterPicker(
         onDismissRequest = onClose,
         title = { Text("章节目录") },
         text = {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                state = rememberLazyListState(currentIndex),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                items(chapters, key = Chapter::id) { chapter ->
-                    ChapterRow(chapter, progress[chapter.id], current = chapter == current) {
-                        onSelect(chapter)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (offlineOnly) {
+                    Text(
+                        "当前仅显示已下载章节，可前往漫画详情查看或下载其他章节",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    state = rememberLazyListState(currentIndex),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(chapters, key = Chapter::id) { chapter ->
+                        ChapterRow(chapter, progress[chapter.id], current = chapter == current) {
+                            onSelect(chapter)
+                        }
                     }
                 }
             }
+        },
+        dismissButton = onDetail?.let { openDetail ->
+            { TextButton(onClick = openDetail) { Text("漫画详情") } }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
     )

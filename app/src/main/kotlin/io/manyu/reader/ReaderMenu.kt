@@ -43,6 +43,7 @@ internal data class ReaderActions(
     val settings: () -> Unit,
     val favorite: () -> Unit,
     val comments: () -> Unit,
+    val detail: () -> Unit,
     val immersive: () -> Unit,
     val chapter: (Chapter) -> Unit,
     val chapterAt: (Chapter, ReadingPosition) -> Unit,
@@ -98,6 +99,7 @@ internal fun ReaderMenu(
                                 TextButton(onClick = { run(actions.settings) }) { Text("阅读设置") }
                                 TextButton(onClick = { run(actions.immersive) }) { Text(if (immersive) "退出沉浸" else "沉浸阅读") }
                                 TextButton(onClick = { run(actions.favorite) }) { Text(if (favorite) "管理本机收藏" else "本机收藏") }
+                                TextButton(onClick = { run(actions.detail) }) { Text("漫画详情") }
                                 TextButton(onClick = { run(actions.comments) }) { Text("评论") }
                                 TextButton(onClick = { run(onRetryImages) }) { Text("补载失败页") }
                                 if (mode == ReaderMode.Vertical) {

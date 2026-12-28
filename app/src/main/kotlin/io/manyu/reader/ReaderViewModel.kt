@@ -56,6 +56,7 @@ internal sealed interface Screen {
         val openChapterId: String? = null,
         val resolveSharedChapter: Boolean = false,
         val parent: Detail? = null,
+        val refresh: Boolean = false,
     ) : Screen
 
     data class Comments(val detail: Detail, val comic: ComicSummary) : Screen
@@ -211,6 +212,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     val checkingFollows = _checkingFollows.asStateFlow()
     private val _addingFollowDownloads = MutableStateFlow<Set<OfflineKey>>(emptySet())
     val addingFollowDownloads = _addingFollowDownloads.asStateFlow()
+    private val _loadingDownloadCatalog = MutableStateFlow<String?>(null)
+    val loadingDownloadCatalog = _loadingDownloadCatalog.asStateFlow()
     private val _readerScroll = MutableSharedFlow<Int>(extraBufferCapacity = 4)
     val readerScroll = _readerScroll.asSharedFlow()
     private val appearanceStore = AppearanceStore(application)
@@ -1263,11 +1266,35 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         if (comic.id == current.id) _screen.value = Screen.Comments(current, comic)
     }
 
+    fun fetchComicForDownload(comicId: String, onReady: (ComicDetail) -> Unit) {
+        if (_loadingDownloadCatalog.value != null) return
+        val origin = _screen.value
+        _loadingDownloadCatalog.value = comicId
+        viewModelScope.launch {
+            try {
+                val comic = source.updatedDetail(comicId)
+                if (_screen.value != origin) return@launch
+                when {
+                    comic.needsPurchase -> _messages.emit("购买这部漫画后可下载")
+                    comic.chapters.isEmpty() -> _messages.emit("这部漫画暂无可下载章节")
+                    else -> onReady(comic)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (_screen.value == origin) _messages.emit(error.sourceMessage())
+            } finally {
+                if (_loadingDownloadCatalog.value == comicId) _loadingDownloadCatalog.value = null
+            }
+        }
+    }
+
     fun showDetail(
         id: String,
         continueWhenReady: Boolean = false,
         openChapterId: String? = null,
         resolveSharedChapter: Boolean = false,
+        refresh: Boolean = false,
     ) {
         val origin = when (val current = _screen.value) {
             is Screen.Browse -> current
@@ -1280,7 +1307,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                 is Screen.Reader -> Screen.Browse.Main
             }
         }
-        loadDetail(Screen.Detail(id, origin, continueWhenReady, openChapterId, resolveSharedChapter))
+        loadDetail(Screen.Detail(id, origin, continueWhenReady, openChapterId, resolveSharedChapter, refresh = refresh))
     }
 
     fun openRelated(id: String) {
@@ -1311,8 +1338,12 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                         offline.state.value.saved.firstOrNull { it.chapter.id == destination.id }?.key?.comicId
                             ?: source.albumIdForChapter(destination.id)
                     } else destination.id
-                    val comic = detailWithDownloads(comicId, destination.openChapterId != null)
-                    Triple(destination.copy(id = comic.summary.id, resolveSharedChapter = false), comic, readSavedComic(comic.summary.id))
+                    val comic = detailWithDownloads(comicId, destination.refresh || destination.openChapterId != null)
+                    Triple(
+                        destination.copy(id = comic.summary.id, resolveSharedChapter = false, refresh = false),
+                        comic,
+                        readSavedComic(comic.summary.id),
+                    )
                 },
                 success = { (resolved, comic, saved) ->
                     if (_screen.value != destination) return@request

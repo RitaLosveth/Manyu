@@ -49,6 +49,43 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+internal data class DownloadChapterShortcuts(
+    val allAvailable: Set<String>,
+    val unread: Set<String>,
+    val fromCurrent: Set<String>,
+    val earlierThanSaved: Set<String>,
+    val newerThanSaved: Set<String>,
+)
+
+internal fun downloadChapterShortcuts(
+    chapters: List<Chapter>,
+    saved: Set<String>,
+    queued: Set<String>,
+    reading: ComicReading,
+): DownloadChapterShortcuts {
+    val selectable = chapters.mapTo(mutableSetOf(), Chapter::id) - saved - queued
+    val unread = selectable.filterTo(mutableSetOf()) { reading.chapters[it]?.finished != true }
+    val current = chapters.indexOfFirst { it.id == reading.lastChapterId }
+    val fromCurrent = if (current >= 0) {
+        chapters.drop(current).mapTo(mutableSetOf(), Chapter::id).intersect(selectable)
+    } else emptySet()
+    val firstSaved = chapters.indexOfFirst { it.id in saved }
+    val lastSaved = chapters.indexOfLast { it.id in saved }
+    val earlier = if (firstSaved > 0) {
+        chapters.take(firstSaved).mapTo(mutableSetOf(), Chapter::id).intersect(selectable)
+    } else emptySet()
+    val newer = if (lastSaved in 0 until chapters.lastIndex) {
+        chapters.drop(lastSaved + 1).mapTo(mutableSetOf(), Chapter::id).intersect(selectable)
+    } else emptySet()
+    return DownloadChapterShortcuts(
+        allAvailable = selectable,
+        unread = unread,
+        fromCurrent = fromCurrent,
+        earlierThanSaved = earlier,
+        newerThanSaved = newer,
+    )
+}
+
 @Composable
 internal fun DownloadChapterDialog(
     comic: ComicDetail,
@@ -68,14 +105,15 @@ internal fun DownloadChapterDialog(
     val queued = remember(state.tasks, comic.summary.id) {
         state.tasks.filter { it.key.comicId == comic.summary.id }.associateBy { it.key.chapterId }
     }
-    val selectableIds = remember(comic.chapters, saved, queued.keys) {
-        comic.chapters.mapTo(mutableSetOf(), Chapter::id) - saved - queued.keys
+    val shortcuts = remember(comic.chapters, saved, queued.keys, reading) {
+        downloadChapterShortcuts(comic.chapters, saved, queued.keys, reading)
     }
+    val selectableIds = shortcuts.allAvailable
     val available = selected.intersect(selectableIds)
-    val unread = selectableIds.filterTo(mutableSetOf()) { reading.chapters[it]?.finished != true }
-    val remaining = if (current >= 0) {
-        comic.chapters.drop(current).mapTo(mutableSetOf(), Chapter::id).intersect(selectableIds)
-    } else emptySet()
+    val unread = shortcuts.unread
+    val remaining = shortcuts.fromCurrent
+    val earlier = shortcuts.earlierThanSaved
+    val newer = shortcuts.newerThanSaved
     val canSelect = !state.loading && !state.cancelling && !state.changingLocation && state.location.available
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -106,6 +144,30 @@ internal fun DownloadChapterDialog(
                     Text("下载画质", style = MaterialTheme.typography.labelLarge)
                     DownloadQualityOptions(quality) { quality = it }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (selectableIds.isNotEmpty() && selectableIds != unread) {
+                            FilterChip(
+                                selected = available == selectableIds,
+                                onClick = { selected = if (available == selectableIds) emptySet() else selectableIds },
+                                enabled = canSelect,
+                                label = { Text("全部未下载 · ${selectableIds.size}") },
+                            )
+                        }
+                        if (earlier.isNotEmpty()) {
+                            FilterChip(
+                                selected = available == earlier,
+                                onClick = { selected = if (available == earlier) emptySet() else earlier },
+                                enabled = canSelect,
+                                label = { Text("下载更早 · ${earlier.size}") },
+                            )
+                        }
+                        if (newer.isNotEmpty()) {
+                            FilterChip(
+                                selected = available == newer,
+                                onClick = { selected = if (available == newer) emptySet() else newer },
+                                enabled = canSelect,
+                                label = { Text("下载更新 · ${newer.size}") },
+                            )
+                        }
                         FilterChip(
                             selected = unread.isNotEmpty() && available == unread,
                             onClick = { selected = if (available == unread) emptySet() else unread },
@@ -199,6 +261,7 @@ internal fun DownloadsScreen(
     filter: OfflineLibraryFilter,
     onFilter: (OfflineLibraryFilter) -> Unit,
     onFolder: (ComicSummary) -> Unit,
+    onDetail: (ComicSummary) -> Unit,
     onResume: (ComicSummary) -> Unit,
     onContinueDownload: (DownloadTask) -> Unit,
     onContinueAll: () -> Unit,
@@ -403,6 +466,7 @@ internal fun DownloadsScreen(
                             onPause = { onPauseComic(comicId) },
                             onContinue = { onContinueComic(comicId) },
                             onPrioritize = { onPrioritizeComic(comicId) },
+                            onDetail = { onDetail(tasks.first().comic.summary) },
                         )
                     }
                     if (expanded) items(pending, key = { "task-${it.key.comicId}-${it.key.chapterId}" },
@@ -453,7 +517,7 @@ internal fun DownloadsScreen(
                 val comic = folder.comic.summary
                 val book = reading[comic.id] ?: ComicReading(comic.id)
                 val copies = copiesByComic[comic.id].orEmpty()
-                DownloadFolderCard(folder, book, copies, { onFolder(comic) }, { onResume(comic) })
+                DownloadFolderCard(folder, book, copies, { onFolder(comic) }, { onDetail(comic) }, { onResume(comic) })
             }
         }
     }
@@ -540,6 +604,9 @@ internal fun DownloadFolderScreen(
     folder: OfflineComic?,
     state: DownloadsState,
     reading: ComicReading,
+    loadingCatalog: Boolean,
+    onDetail: () -> Unit,
+    onDownloadMore: () -> Unit,
     onOpen: (OfflineChapter) -> Unit,
     onResume: (ComicSummary) -> Unit,
     onRemove: (OfflineChapter) -> Unit,
@@ -571,7 +638,7 @@ internal fun DownloadFolderScreen(
     }
     DownloadList(modifier) {
         if (folder == null) {
-            item { StatusPanel("这个文件夹还没有下载章节") }
+            item { StatusPanel("这个文件夹还没有下载章节", "去漫画详情", onDetail) }
         } else {
             item {
                 val size = Formatter.formatFileSize(context, copies.sumOf { it.storageBytes })
@@ -593,6 +660,11 @@ internal fun DownloadFolderScreen(
                     if (folder.resumeChapter(reading) != null) {
                         FilledTonalButton(onClick = { onResume(folder.comic.summary) }) { Text(resumeLabel(reading)) }
                     }
+                    FilledTonalButton(
+                        onClick = onDownloadMore,
+                        enabled = !loadingCatalog && !state.editingFiles,
+                    ) { Text(if (loadingCatalog) "获取目录中…" else "下载其他章节") }
+                    TextButton(onClick = onDetail) { Text("漫画详情") }
                     TextButton(enabled = !state.editingFiles, onClick = { selecting = true }) { Text("批量清理") }
                     TextButton(onClick = {
                         onInspect()
@@ -834,6 +906,7 @@ private fun DownloadFolderCard(
     reading: ComicReading,
     copies: List<OfflineChapter>,
     onOpen: () -> Unit,
+    onDetail: () -> Unit,
     onResume: () -> Unit,
 ) {
     GlassSurface(onClick = onOpen, cornerRadius = 18.dp, classicColor = MaterialTheme.colorScheme.surface) {
@@ -860,8 +933,18 @@ private fun DownloadFolderCard(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 readingLabel(reading)?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2) }
             }
-            if (folder.resumeChapter(reading) != null) TextButton(onClick = onResume) { Text(resumeLabel(reading)) }
-            else Glyph(Symbol.Forward)
+            Column(horizontalAlignment = Alignment.End) {
+                if (folder.resumeChapter(reading) != null) {
+                    TextButton(
+                        onClick = onResume,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text(resumeLabel(reading)) }
+                }
+                TextButton(
+                    onClick = onDetail,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("详情") }
+            }
         }
     }
 }
@@ -956,6 +1039,7 @@ private fun DownloadQueueComic(
     onPause: () -> Unit,
     onContinue: () -> Unit,
     onPrioritize: () -> Unit,
+    onDetail: () -> Unit,
 ) {
     val pending = tasks.count { it.runnable && it.key != active }
     val paused = tasks.count { it.paused && it.error == null }
@@ -992,6 +1076,7 @@ private fun DownloadQueueComic(
                     TextButton(onClick = onPause, enabled = enabled) { Text("暂停整部") }
                 }
                 if (paused > 0) TextButton(onClick = onContinue, enabled = enabled) { Text("继续整部") }
+                TextButton(onClick = onDetail) { Text("漫画详情") }
             }
         }
     }

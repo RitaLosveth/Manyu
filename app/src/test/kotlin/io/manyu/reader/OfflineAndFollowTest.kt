@@ -39,6 +39,41 @@ class OfflineAndFollowTest {
         assertSame(withUpdate, withUpdate.recordChapters(extended, 300))
     }
 
+    @Test
+    fun downloadShortcutsSeparateEarlierAndNewerChaptersAroundSavedRange() {
+        val chapters = (1..6).map { Chapter("c$it", "第 $it 章") }
+        val reading = ComicReading(
+            comicId = "12",
+            lastChapterId = "c3",
+            chapters = mapOf(
+                "c1" to ChapterReading(ReadingPosition(), finished = true),
+                "c3" to ChapterReading(ReadingPosition(), finished = false),
+            ),
+        )
+        val shortcuts = downloadChapterShortcuts(
+            chapters = chapters,
+            saved = setOf("c3", "c4"),
+            queued = setOf("c5"),
+            reading = reading,
+        )
+
+        assertEquals(setOf("c1", "c2", "c6"), shortcuts.allAvailable)
+        assertEquals(setOf("c2", "c6"), shortcuts.unread)
+        assertEquals(setOf("c6"), shortcuts.fromCurrent)
+        assertEquals(setOf("c1", "c2"), shortcuts.earlierThanSaved)
+        assertEquals(setOf("c6"), shortcuts.newerThanSaved)
+
+        val unsaved = downloadChapterShortcuts(
+            chapters = chapters,
+            saved = emptySet(),
+            queued = emptySet(),
+            reading = ComicReading("12"),
+        )
+        assertEquals(emptySet<String>(), unsaved.earlierThanSaved)
+        assertEquals(emptySet<String>(), unsaved.newerThanSaved)
+        assertEquals(chapters.mapTo(mutableSetOf(), Chapter::id), unsaved.allAvailable)
+    }
+
     private fun book(id: String, title: String, author: String): OfflineComic {
         val chapter = Chapter(id + "1", "第一章")
         val detail = ComicDetail(ComicSummary(id, title, author, null), "", emptyList(), listOf(chapter), false)
